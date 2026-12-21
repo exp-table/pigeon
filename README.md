@@ -30,6 +30,7 @@ By doing near mainnet testing, developers can quickly check sender authenticatio
 | Stargate  |      ✅      |   |
 | Across    |      ✅      |   |
 | CCIP      |      ✅      | ✅  |
+| CCIP 2.0  |      ✅      | ✅  |
 | a.DI      |      ✅      |    |
 | Arbitrum (native) |      ✅      |    |
 | Relay     |      ✅      |    |
@@ -87,6 +88,35 @@ ccipHelper.help(CcipHelper.HelpArgs({
 ```
 
 `helpWithEstimates(...)` additionally emits `ccipFeePaid`, `ccipFeeToken`, (and `ccipFeeValueJuels` for 1.6) decoded from the source emission. The helper invokes the receiver via `Router.routeMessage` from a prank as the resolved OffRamp, and credits destination tokens to the receiver via `deal()`. It does **not** exercise `TokenPool.releaseOrMint`, rate limits, RMN curse checks, or USDC CCTP attestations. CCIP 1.5 messages with non-empty `tokenAmounts` revert.
+
+CCIP 2.0 (lanes on OnRamp 2.0.0 — a separate helper; `CcipHelper` above does not read 2.0 events):
+
+```solidity
+vm.recordLogs();
+_yourCcipSendOnSourceChain(DST_CHAIN_SELECTOR, address(target), data);
+Vm.Log[] memory logs = vm.getRecordedLogs();
+ccipV2Helper.help(CcipV2Helper.HelpArgs({
+    dstForkId: DST_FORK_ID,
+    dstRouter: DST_ROUTER,
+    expDstChainSelector: DST_CHAIN_SELECTOR, // 0 ⇒ accept any
+    srcOnRamp: address(0),                   // address(0) ⇒ accept any
+    logs: logs
+}));
+```
+
+`CcipV2Helper` credits the destination token to the message's `tokenReceiver` via `deal()` and invokes the receiver via `Router.routeMessage` with the message's `ccipReceiveGasLimit`, from a prank as the OffRamp named in the message. It does **not** exercise verifier signatures, `TokenPool.releaseOrMint`, rate limits, RMN curse checks, or USDC CCTP attestations. Notes:
+
+- EVM destinations only.
+- Before delivering, the helper applies the OffRamp's own message checks on the destination fork: the message's OffRamp is registered on `dstRouter`, the OffRamp's chain selector is the message's destination, the source chain is enabled and allows the message's OnRamp, and `OffRamp.getCCVsForMessage` accepts the message. The last one rejects a faster-than-finality message sent to a receiver that did not opt in (`OffRampRejectedMessage` wrapping `InvalidRequestedFinality`).
+- With `expDstChainSelector: 0`, a message that is not for this fork (another chain's selector, an OffRamp not registered on `dstRouter`, or a non-EVM destination) is skipped and left for a later `help` call with the right fork. With an explicit selector the same mismatch reverts (`OffRampNotRegistered`, `WrongDestinationFork`): the fork, router and selector passed in do not belong together. There is no fallback to another OffRamp.
+- The log must be emitted by the OnRamp named in the message (`OnRampMismatch` otherwise).
+- If `help` reverts, the previously active fork is selected again and the original revert data is re-raised.
+- `helpWithEstimates(...)` emits `ccipFeePaid` and `ccipFeeToken`; `ccipFeePaid` is the sum of the message receipts, i.e. the quoted fee, not any overpaid `msg.value`.
+- `decodeLog(topics, data)` returns the decoded message for assertions.
+- Token amounts are converted from source to destination decimals when the source pool data is the standard `abi.encode(uint8 decimals)`; pools that encode something else (e.g. a rate) are credited the source amount unchanged.
+- The receiver is called only if it passes the OffRamp's ERC-165 check: it must support `IAny2EVMMessageReceiver`, must not claim `0xffffffff`, and must support ERC-165.
+- When a lane migrates to 2.0 its OnRamp address changes and it emits the 2.0 event, which `CcipHelper` ignores: switch that lane's tests to `CcipV2Helper`. `AdiHelper` composes `CcipHelper` only, so a.DI over a lane that has migrated to 2.0 is not delivered yet.
+- Call `vm.stopPrank()` before `help`: the helper's own OffRamp prank cannot override an ongoing `startPrank`.
 
 a.DI (Aave Delivery Infrastructure — composes `CcipHelper`, `LayerZeroV2Helper`, `HyperlaneHelper`, and `ArbitrumNativeHelper`):
 
@@ -159,6 +189,7 @@ $ git clone https://github.com/exp-table/pigeon
 ETH_MAINNET_RPC_URL=
 POLYGON_MAINNET_RPC_URL=
 ARBITRUM_MAINNET_RPC_URL=
+BASE_MAINNET_RPC_URL=
 
 
 # optional (true/false)
